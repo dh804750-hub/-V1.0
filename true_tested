@@ -1,0 +1,689 @@
+# ============================================================
+# 一体化流程：
+# 1) 读取训练集和旧 Top 10
+# 2) 下载真实 MP 结构与 CIF
+# 3) 提取真实晶胞体积、密度、键长、空间群
+# 4) 真实特征优先；失败时回退旧特征/中位数
+# 5) 重新训练 GPR、预测旧 Top 10、输出对比图与最终表
+# ============================================================
+
+!pip -q install pymatgen mp-api scikit-learn pandas numpy matplotlib tqdm
+
+import os
+import re
+import shutil
+import getpass
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from tqdm.auto import tqdm
+from pymatgen.core import Composition
+from pymatgen.io.cif import CifWriter
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+from mp_api.client import MPRester
+
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
+from sklearn.model_selection import KFold
+from sklearn.metrics import mean_squared_error, r2_score
+
+warnings.filterwarnings("ignore")
+pd.set_option("display.max_columns", 100)
+
+TRAIN_FILE = "filled_seed_conductivity_template_fixed.csv"
+TOP10_FILE = "MP_GPR_solid_electrolyte_top10.csv"
+
+# ------------------------------------------------------------
+# 0. 稳健读取 CSV，并自动识别 MP-ID 列
+# ------------------------------------------------------------
+
+def read_and_find_mp_id(csv_path):
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(
+            f"未找到 {csv_path}。请确认它已经上传到 Colab 左侧文件栏。"
+        )
+
+    df = pd.read_csv(
+        csv_path,
+        sep=None,
+        engine="python",
+        encoding="utf-8-sig",
+    )
+
+    df.columns = [
+        str(col)
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .strip()
+        for col in df.columns
+    ]
+
+    print(f"\n读取成功：{csv_path}")
+    print("列名：", df.columns.tolist())
+
+    # 先按常见表头定位
+    aliases = {
+        "mp_id", "mp-id", "mp id", "mpid",
+        "material_id", "material-id", "material id",
+    }
+
+    for col in df.columns:
+        normalized = str(col).lower().replace("_", " ").replace("-", " ").strip()
+
+        if normalized in aliases:
+            df = df.rename(columns={col: "mp_id"})
+            df["mp_id"] = df["mp_id"].astype(str).str.strip()
+            return df
+
+    # 再按实际内容扫描 mp-xxxxxx 格式
+    mp_pattern = re.compile(r"^(mp|mvc)-\d+$", re.IGNORECASE)
+
+    for col in df.columns:
+        values = df[col].astype(str).str.strip()
+        ratio = values.apply(
+            lambda value: bool(mp_pattern.match(value))
+        ).mean()
+
+        if ratio >= 0.3:
+            print(f"✅ 自动识别 MP-ID 列：{col}")
+            df = df.rename(columns={col: "mp_id"})
+            df["mp_id"] = df["mp_id"].astype(str).str.strip()
+            return df
+
+    raise ValueError(
+        f"{csv_path} 中没有可识别的 MP-ID 列。"
+        f"当前列名：{df.columns.tolist()}"
+    )
+
+train_original = read_and_find_mp_id(TRAIN_FILE)
+top10_original = read_and_find_mp_id(TOP10_FILE)
+
+# 统一常见中文表头
+top10_original = top10_original.rename(columns={
+    "MP-ID": "mp_id",
+    "化学式": "formula",
+    "晶胞体积 (Å³)": "cell_volume_A3",
+    "晶胞体积（Å³）": "cell_volume_A3",
+    "晶格密度 (g/cm³)": "density_g_cm3",
+    "晶格密度（g/cm³）": "density_g_cm3",
+    "平均阳-阴离子键长 (Å)": "mean_cation_anion_bond_A",
+    "平均阳-阴离子键长（Å）": "mean_cation_anion_bond_A",
+    "空间群编号": "spacegroup_number",
+    "平均电负性": "mean_electronegativity",
+})
+
+if "formula" not in top10_original.columns:
+    top10_original["formula"] = "unknown"
+
+if "formula" not in train_original.columns:
+    raise ValueError("训练集缺少 formula 列。")
+
+if "sigma_25C_S_cm" not in train_original.columns:
+    raise ValueError(
+        "训练集缺少 sigma_25C_S_cm 列。"
+        "请确认填入的是你的 filled_seed_conductivity_template.csv。"
+    )
+
+all_mp_ids = pd.concat([
+    train_original["mp_id"],
+    top10_original["mp_id"],
+]).dropna().drop_duplicates().tolist()
+
+print(f"\n训练集材料数：{len(train_original)}")
+print(f"Top 10 材料数：{len(top10_original)}")
+print(f"待下载真实结构的唯一 MP-ID 数：{len(all_mp_ids)}")
+
+# ------------------------------------------------------------
+# 1. 真实结构的物理特征函数
+# ------------------------------------------------------------
+
+def weighted_mean_electronegativity(composition):
+    total = composition.num_atoms
+
+    return float(sum(
+        amount / total * (element.X if element.X is not None else 0.0)
+        for element, amount in composition.items()
+    ))
+
+def get_element_from_site(site):
+    """
+    同时兼容 pymatgen 的 Element、Species 和无序占位结构。
+    """
+    try:
+        specie = site.specie
+
+        # Species（如 Li+）具有 element 属性；Element 本身没有。
+        return getattr(specie, "element", specie)
+
+    except Exception:
+        # 无序占位结构：选占位率最高的元素
+        species_items = list(site.species.items())
+        dominant_species = max(species_items, key=lambda item: item[1])[0]
+        return getattr(dominant_species, "element", dominant_species)
+
+def mean_cation_anion_bond_length(structure, cutoff=4.0):
+    """
+    按电负性差 >= 0.30 的近邻原子对，
+    计算平均阳离子-阴离子键长。
+    """
+    distances = []
+
+    for i, site_i in enumerate(structure):
+        element_i = get_element_from_site(site_i)
+        x_i = element_i.X if element_i.X is not None else 0.0
+
+        for neighbor in structure.get_neighbors(site_i, cutoff):
+            # 防止同一原子对被重复计数
+            if neighbor.index <= i:
+                continue
+
+            element_j = get_element_from_site(neighbor)
+            x_j = element_j.X if element_j.X is not None else 0.0
+
+            if abs(x_i - x_j) >= 0.30:
+                distances.append(float(neighbor.nn_distance))
+
+    return float(np.mean(distances)) if distances else np.nan
+
+def structure_to_features(structure):
+    """由真实 MP Structure 提取五类物理描述符。"""
+    composition = structure.composition
+
+    try:
+        spacegroup_number = SpacegroupAnalyzer(
+            structure,
+            symprec=0.1,
+            angle_tolerance=5,
+        ).get_space_group_number()
+    except Exception:
+        spacegroup_number = 1
+
+    return {
+        "mean_electronegativity": weighted_mean_electronegativity(composition),
+        "cell_volume_A3": float(structure.volume),
+        "density_g_cm3": float(structure.density),
+        "mean_cation_anion_bond_A": mean_cation_anion_bond_length(structure),
+        "spacegroup_number": int(spacegroup_number),
+    }
+# ------------------------------------------------------------
+# 2. MP 查询、真实 CIF 写出、真实特征保存
+# ------------------------------------------------------------
+
+MP_API_KEY = getpass.getpass("请输入 Materials Project API Key：").strip()
+
+if not MP_API_KEY:
+    raise ValueError("未输入有效的 Materials Project API Key。")
+
+MP_FIELDS = [
+    "material_id",
+    "formula_pretty",
+    "structure",
+    "band_gap",
+    "energy_above_hull",
+]
+
+os.makedirs("real_cifs", exist_ok=True)
+
+successful_ids = []
+failed_records = []
+real_rows = []
+
+with MPRester(MP_API_KEY) as mpr:
+    for mp_id in tqdm(all_mp_ids, desc="下载真实 MP 结构"):
+
+        try:
+            docs = list(
+                mpr.materials.summary.search(
+                    material_ids=[mp_id],
+                    fields=MP_FIELDS,
+                )
+            )
+
+            if not docs:
+                failed_records.append({
+                    "mp_id": mp_id,
+                    "reason": "MP API 返回空结果",
+                })
+                print(f"⚠️ {mp_id}：MP API 返回空结果")
+                continue
+
+            doc = docs[0]
+
+            if getattr(doc, "structure", None) is None:
+                failed_records.append({
+                    "mp_id": mp_id,
+                    "reason": "MP 结果没有 structure",
+                })
+                print(f"⚠️ {mp_id}：没有 structure")
+                continue
+
+            structure = doc.structure
+
+            # 保存真实 CIF
+            cif_path = f"real_cifs/{mp_id}.cif"
+            CifWriter(structure, symprec=0.1).write_file(cif_path)
+
+            # 从真实结构提取物理特征
+            feat = structure_to_features(structure)
+
+            if np.isnan(feat["mean_cation_anion_bond_A"]):
+                failed_records.append({
+                    "mp_id": mp_id,
+                    "reason": "真实结构存在，但平均阳-阴离子键长提取失败",
+                })
+                print(f"⚠️ {mp_id}：键长提取失败")
+                continue
+
+            successful_ids.append(mp_id)
+
+            real_rows.append({
+                "mp_id": mp_id,
+                "mp_formula_real": doc.formula_pretty,
+                "mean_electronegativity_real": feat["mean_electronegativity"],
+                "cell_volume_A3_real": feat["cell_volume_A3"],
+                "density_g_cm3_real": feat["density_g_cm3"],
+                "mean_cation_anion_bond_A_real": feat["mean_cation_anion_bond_A"],
+                "spacegroup_number_real": feat["spacegroup_number"],
+                "band_gap_eV_real": getattr(doc, "band_gap", np.nan),
+                "energy_above_hull_eV_atom_real": getattr(
+                    doc,
+                    "energy_above_hull",
+                    np.nan,
+                ),
+                "cif_file": cif_path,
+                "feature_source": "real_MP_structure",
+            })
+
+        except Exception as exc:
+            failed_records.append({
+                "mp_id": mp_id,
+                "reason": f"{type(exc).__name__}: {str(exc)[:200]}",
+            })
+            print(f"⚠️ {mp_id}：{str(exc)[:120]}")
+
+real_features = pd.DataFrame(real_rows)
+failed_df = pd.DataFrame(failed_records)
+
+real_features.to_csv("real_features_merged.csv", index=False)
+failed_df.to_csv("failed_mp_ids.csv", index=False)
+
+shutil.make_archive(
+    "real_MP_CIF_structures",
+    "zip",
+    root_dir="real_cifs",
+)
+
+print("\n" + "=" * 70)
+print("✅ 成功抓取真实特征的 ID：")
+print(successful_ids)
+
+print("\n❌ 抓取失败、将使用替补特征的 ID：")
+print(failed_df["mp_id"].tolist() if not failed_df.empty else "无")
+
+print("\n已生成：")
+print(" - real_features_merged.csv")
+print(" - failed_mp_ids.csv")
+print(" - real_MP_CIF_structures.zip")
+print("=" * 70)
+
+# ------------------------------------------------------------
+# 3. 合并：真实特征优先，缺失结构时使用替补
+# ------------------------------------------------------------
+
+FEATURE_COLUMNS = [
+    "cell_volume_A3",
+    "density_g_cm3",
+    "mean_cation_anion_bond_A",
+    "spacegroup_number",
+]
+
+def formula_mean_electronegativity(formula):
+    try:
+        return weighted_mean_electronegativity(Composition(formula))
+    except Exception:
+        return np.nan
+
+def create_mixed_feature_dataset(original_df, real_df, dataset_name):
+    df = original_df.copy()
+
+    # 训练 CSV 本身没有结构特征；可由化学式先计算电负性
+    if "mean_electronegativity" not in df.columns:
+        df["mean_electronegativity"] = df["formula"].apply(
+            formula_mean_electronegativity
+        )
+
+    # 仅保留实际存在的旧特征列；Top10 通常有，训练 CSV 没有。
+    for col in FEATURE_COLUMNS:
+        if col not in df.columns:
+            df[col] = np.nan
+
+    merged = df.merge(
+        real_df,
+        on="mp_id",
+        how="left",
+    )
+
+    # 真实结构特征覆盖旧特征
+    for col in FEATURE_COLUMNS:
+        real_col = f"{col}_real"
+
+        if real_col in merged.columns:
+            merged[col] = merged[real_col].combine_first(merged[col])
+
+    # 平均电负性同样优先使用真实结构成分
+    if "mean_electronegativity_real" in merged.columns:
+        merged["mean_electronegativity"] = (
+            merged["mean_electronegativity_real"].combine_first(
+                merged["mean_electronegativity"]
+            )
+        )
+
+    merged["feature_data_status"] = np.where(
+        merged["feature_source"].eq("real_MP_structure"),
+        "real_MP_structure",
+        "fallback_original_feature",
+    )
+
+    print(f"\n{dataset_name} 特征来源：")
+    print(merged["feature_data_status"].value_counts().to_string())
+
+    return merged
+
+final_real_training = create_mixed_feature_dataset(
+    train_original,
+    real_features,
+    "训练集",
+)
+
+top10_mixed = create_mixed_feature_dataset(
+    top10_original,
+    real_features,
+    "Top 10",
+)
+
+# 训练集没有历史模拟结构特征。
+# 若 MP 结构确实失败，则用成功样本中位数保留该行、避免流程停止。
+for col in FEATURE_COLUMNS + ["mean_electronegativity"]:
+    median_value = final_real_training.loc[
+        final_real_training["feature_data_status"] == "real_MP_structure",
+        col,
+    ].median()
+
+    if pd.isna(median_value):
+        median_value = real_features[
+            f"{col}_real" if f"{col}_real" in real_features.columns else col
+        ].median()
+
+    missing_train = final_real_training[col].isna()
+
+    if missing_train.any():
+        final_real_training.loc[missing_train, col] = median_value
+        final_real_training.loc[
+            missing_train,
+            "feature_data_status",
+        ] = "median_imputation_MP_unavailable"
+
+    missing_top10 = top10_mixed[col].isna()
+
+    if missing_top10.any():
+        top10_mixed.loc[missing_top10, col] = median_value
+        top10_mixed.loc[
+            missing_top10,
+            "feature_data_status",
+        ] = "median_imputation_no_old_feature"
+
+final_real_training.to_csv("final_real_training.csv", index=False)
+top10_mixed.to_csv("top10_real_features_mixed.csv", index=False)
+
+# ------------------------------------------------------------
+# 4. 基于更新后的混合真实特征，重新训练 GPR
+# ------------------------------------------------------------
+
+numeric_features = [
+    "mean_electronegativity",
+    "cell_volume_A3",
+    "density_g_cm3",
+    "mean_cation_anion_bond_A",
+]
+
+categorical_features = ["spacegroup_number"]
+model_features = numeric_features + categorical_features
+
+final_real_training["sigma_25C_S_cm"] = pd.to_numeric(
+    final_real_training["sigma_25C_S_cm"],
+    errors="coerce",
+)
+
+train_df = final_real_training[
+    final_real_training["sigma_25C_S_cm"] > 0
+].dropna(subset=model_features).copy()
+
+train_df["log10_sigma"] = np.log10(train_df["sigma_25C_S_cm"])
+
+if len(train_df) < 10:
+    raise RuntimeError(f"有效训练样本只有 {len(train_df)} 个，无法进行 5 折验证。")
+
+X = train_df[model_features]
+y = train_df["log10_sigma"].values
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ("numeric", StandardScaler(), numeric_features),
+        (
+            "spacegroup",
+            OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+            categorical_features,
+        ),
+    ],
+    verbose_feature_names_out=False,
+)
+
+kernel = (
+    ConstantKernel(1.0, (1e-3, 1e3))
+    * RBF(length_scale=1.0, length_scale_bounds=(1e-3, 1e3))
+    + WhiteKernel(noise_level=0.15, noise_level_bounds=(1e-6, 10))
+)
+
+# ---------- 五折交叉验证 ----------
+cv = KFold(n_splits=5, shuffle=True, random_state=42)
+cv_pred = np.zeros(len(train_df))
+
+for fold, (train_idx, test_idx) in enumerate(cv.split(X), start=1):
+    fold_preprocessor = ColumnTransformer(
+        transformers=[
+            ("numeric", StandardScaler(), numeric_features),
+            (
+                "spacegroup",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                categorical_features,
+            ),
+        ],
+        verbose_feature_names_out=False,
+    )
+
+    X_fold_train = fold_preprocessor.fit_transform(X.iloc[train_idx])
+    X_fold_test = fold_preprocessor.transform(X.iloc[test_idx])
+
+    fold_model = GaussianProcessRegressor(
+        kernel=kernel,
+        normalize_y=True,
+        n_restarts_optimizer=5,
+        random_state=42,
+    )
+
+    fold_model.fit(X_fold_train, y[train_idx])
+    cv_pred[test_idx] = fold_model.predict(X_fold_test)
+
+cv_rmse = np.sqrt(mean_squared_error(y, cv_pred))
+cv_r2 = r2_score(y, cv_pred)
+
+print("\n" + "=" * 70)
+print("5 折交叉验证结果")
+print(f"RMSE: {cv_rmse:.3f} log10(S/cm)")
+print(f"R²:   {cv_r2:.3f}")
+print("=" * 70)
+
+# ---------- 最终 GPR ----------
+X_all = preprocessor.fit_transform(X)
+
+gpr = GaussianProcessRegressor(
+    kernel=kernel,
+    normalize_y=True,
+    n_restarts_optimizer=10,
+    random_state=42,
+)
+
+gpr.fit(X_all, y)
+
+# ------------------------------------------------------------
+# 5. 用新模型重新预测旧 Top 10，并在其内部重新排序
+# ------------------------------------------------------------
+
+X_top10 = preprocessor.transform(top10_mixed[model_features])
+
+new_mu, new_std = gpr.predict(X_top10, return_std=True)
+
+top10_mixed["new_pred_log10_sigma"] = new_mu
+top10_mixed["new_pred_std_log10_sigma"] = new_std
+top10_mixed["new_pred_sigma_S_cm"] = 10 ** new_mu
+top10_mixed["new_ci_lower_S_cm"] = 10 ** (new_mu - new_std)
+top10_mixed["new_ci_upper_S_cm"] = 10 ** (new_mu + new_std)
+top10_mixed["new_ci_pm_S_cm"] = (
+    top10_mixed["new_ci_upper_S_cm"]
+    - top10_mixed["new_ci_lower_S_cm"]
+) / 2
+
+# 高预测值且低不确定性
+top10_mixed["new_LCB_score"] = (
+    top10_mixed["new_pred_log10_sigma"]
+    - top10_mixed["new_pred_std_log10_sigma"]
+)
+
+new_top10 = top10_mixed.sort_values(
+    by=["new_LCB_score", "new_pred_sigma_S_cm"],
+    ascending=False,
+).reset_index(drop=True)
+
+new_top10.insert(0, "new_rank", np.arange(1, len(new_top10) + 1))
+
+# ------------------------------------------------------------
+# 6. 原模拟特征预测 vs 新真实结构预测 对比图
+# ------------------------------------------------------------
+
+def get_old_log_prediction(df):
+    # 你的旧 Top10 常见的中文列
+    if "预测电导率 (S/cm)" in df.columns:
+        sigma = pd.to_numeric(df["预测电导率 (S/cm)"], errors="coerce")
+        return np.log10(sigma.where(sigma > 0))
+
+    if "pred_sigma_S_cm" in df.columns:
+        sigma = pd.to_numeric(df["pred_sigma_S_cm"], errors="coerce")
+        return np.log10(sigma.where(sigma > 0))
+
+    if "pred_log10_sigma" in df.columns:
+        return pd.to_numeric(df["pred_log10_sigma"], errors="coerce")
+
+    return pd.Series(np.nan, index=df.index)
+
+top10_mixed["old_pred_log10_sigma"] = get_old_log_prediction(top10_mixed)
+
+plot_df = top10_mixed.copy()
+plot_df["label"] = (
+    plot_df["mp_id"].astype(str)
+    + "\n"
+    + plot_df["formula"].astype(str)
+)
+
+x = np.arange(len(plot_df))
+width = 0.38
+
+plt.figure(figsize=(17, 6))
+
+plt.bar(
+    x - width / 2,
+    plot_df["old_pred_log10_sigma"],
+    width,
+    color="#AAB7C4",
+    label="原始模拟特征预测",
+)
+
+plt.bar(
+    x + width / 2,
+    plot_df["new_pred_log10_sigma"],
+    width,
+    color="#2878B5",
+    label="真实 MP 晶体特征重新预测",
+)
+
+plt.xticks(x, plot_df["label"])
+plt.ylabel("预测 log10(σ / S cm$^{-1}$)")
+plt.xlabel("原始 Top 10 候选材料")
+plt.title("模拟特征预测与真实 MP 晶体特征预测对比")
+plt.legend()
+plt.grid(axis="y", alpha=0.25)
+plt.tight_layout()
+plt.show()
+
+# ------------------------------------------------------------
+# 7. 最终结果输出
+# ------------------------------------------------------------
+
+final_result = new_top10[
+    [
+        "new_rank",
+        "mp_id",
+        "formula",
+        "new_pred_sigma_S_cm",
+        "new_ci_pm_S_cm",
+        "new_pred_std_log10_sigma",
+        "cell_volume_A3",
+        "density_g_cm3",
+        "mean_cation_anion_bond_A",
+        "spacegroup_number",
+        "feature_data_status",
+        "cif_file",
+    ]
+].copy()
+
+final_result.columns = [
+    "排名",
+    "MP-ID",
+    "化学式",
+    "新预测电导率 (S/cm)",
+    "新置信区间 (± S/cm)",
+    "新预测标准差 [log10σ]",
+    "真实/替补晶胞体积 (Å³)",
+    "真实/替补晶格密度 (g/cm³)",
+    "真实/替补平均阳-阴离子键长 (Å)",
+    "真实/替补空间群编号",
+    "特征来源",
+    "CIF 文件",
+]
+
+final_result.to_csv(
+    "final_real_feature_top10_predictions.csv",
+    index=False,
+)
+
+print("\n🏆 最终 Top 10 结果")
+display(final_result)
+
+print("\n训练集特征来源统计：")
+display(
+    final_real_training["feature_data_status"]
+    .value_counts()
+    .to_frame("材料数")
+)
+
+print("\n已生成文件：")
+print(" - real_features_merged.csv")
+print(" - failed_mp_ids.csv")
+print(" - final_real_training.csv")
+print(" - top10_real_features_mixed.csv")
+print(" - final_real_feature_top10_predictions.csv")
+print(" - real_MP_CIF_structures.zip")
