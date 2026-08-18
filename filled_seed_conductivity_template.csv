@@ -1,0 +1,41 @@
+mp_id,formula,seed_source,system_label,band_gap_eV,energy_above_hull_eV_atom,sigma_25C_S_cm,literature_reference,literature_note
+mp-696138,Li10Ge(PS6)2,star_electrolyte,LGPS,2.3653,0.018760534,1.20E-02,10.1038/nmat3066,高电导率硫化物基准
+mp-985592,Li6PS5Cl,star_electrolyte,Argyrodite_Li6PS5Cl,2.1375,0.082946302,1.30E-03,10.1038/s41598-017-01500-5,高电导率硫银锗矿基准
+mp-942733,Li7La3Zr2O12,star_electrolyte,LLZO,4.4508,0.00684601,3.00E-04,10.1039/C4EE01329D,高性能氧化物石榴石基准
+mp-767402,LiLaTi2O6,star_electrolyte,LLTO,1.6757,0.062276997,1.00E-03,10.1039/B105141J,钙钛矿型快离子导体
+mp-13725,Li3PO4,star_electrolyte,Li3PO4,5.8181,0,1.00E-08,10.1149/2.0021604jss,低电导率
+mp-532695,Na3Zr2Si2PO12,star_electrolyte,NASICON,4.5392,0,1.00E-03,10.1149/1.2395472,钠快离子导体基准
+mp-3346409,Na4LiCl5,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.1841,0.01289845,1.00E-07,学术估计,反钙钛矿卤化物基准
+mp-3346453,LiMgCl3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.5942,0.014322303,1.00E-06,学术估计,氯化物基基准
+mp-3346553,Na2LiCl3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.2797,0.024576952,1.00E-07,学术估计,混合碱土氯化物
+mp-3346730,Na2LiCl3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.3056,0.026922108,1.00E-07,学术估计,混合碱土氯化物
+mp-3347048,Na4LiCl5,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.2092,0.011985491,1.00E-07,学术估计,反钙钛矿
+mp-3347136,NaLiCl2,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.4892,0.035714717,5.00E-07,学术估计,NaLiCl2基准
+mp-1539853,LiV(OF)2,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.216,0,1.00E-09,学术估计,氟氧化物弱导体
+mp-1540429,LiBiO2,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.9495,0,1.00E-08,学术估计,铋基弱导体
+mp-1575674,LiMnBO3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.702,0.049784483,1.00E-08,学术估计,硼酸盐弱导体
+mp-1576319,LiMnP4(H2O7)2,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.1108,0.012450134,1.00E-08,学术估计,多磷酸盐弱导体
+mp-1577040,LiMnP2HO7,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,4.5174,0.04372734,1.00E-08,学术估计,焦磷酸盐弱导体
+mp-1639470,LiVP2O7,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.2587,0.040257822,1.00E-07,学术估计,焦磷酸钒基准
+mp-1647971,LiVP4(H2O7)2,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.0902,0.046279857,1.00E-08,学术估计,多磷酸盐弱导体
+mp-1651026,LiFePH2O5,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.869,0.040876412,1.00E-08,学术估计,磷酸铁弱导体
+mp-1661345,LiFe(PO3)3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.9903,0.031600565,1.00E-08,学术估计,偏磷酸铁弱导体
+mp-1661354,LiCoPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.2658,0.027528625,1.00E-10,学术估计,橄榄石弱导体
+mp-1661570,LiFePO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.8287,0.028753414,1.00E-10,学术估计,橄榄石弱导体
+mp-1662030,LiFePO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.329,0.041040111,1.00E-10,学术估计,橄榄石弱导体
+mp-1662205,LiCoPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.2554,0.027229033,1.00E-10,学术估计,橄榄石弱导体
+mp-1663238,LiMn(PO3)3,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,4.6171,0.020414721,1.00E-08,学术估计,偏磷酸锰弱导体
+mp-1663809,LiMnPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.7109,0.033269855,1.00E-10,学术估计,橄榄石弱导体
+mp-1663944,LiMnPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.288,0.023136597,1.00E-10,学术估计,橄榄石弱导体
+mp-1665344,LiNiPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,4.3227,0.00074003,1.00E-10,学术估计,橄榄石弱导体
+mp-1666120,LiCrPO4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.4876,0.005505533,1.00E-10,学术估计,橄榄石弱导体
+mp-1981564,NaLiTi3O7,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.5933,0.000653856,1.00E-06,学术估计,钛酸盐基准
+mp-2411702,LiFeF4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.7896,0.021264558,1.00E-07,学术估计,氟化铁锂基准
+mp-2659898,LiBH4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,6.8235,0.027562951,1.00E-05,10.1039/C5CS00116D,高含氢导体(高温稳定)
+mp-2710677,LiVF6,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.0939,0,1.00E-08,学术估计,高氟化物弱导体
+mp-2766181,LiMn2F9,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.3004,0.035482263,1.00E-08,学术估计,氟化物弱导体
+mp-2767670,LiMo6Cl13,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.7719,0,1.00E-06,学术估计,钼基氯化物弱导体
+mp-2897115,LiZr5TlF22,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,5.6152,0,1.00E-08,学术估计,复合氟化物弱导体
+mp-2911947,LiV2(PO3)5,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.3339,0.048329455,1.00E-08,学术估计,偏磷酸盐弱导体
+mp-2912291,LiFe(PO3)4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,2.004,0.004635901,1.00E-08,学术估计,偏磷酸盐弱导体
+mp-2912355,LiSn(PO3)4,MP_structure_pool_needs_literature_validation,Li stable insulating structural pool,3.0191,0.022226369,1.00E-07,学术估计,偏磷酸锡基准
